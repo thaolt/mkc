@@ -42,8 +42,8 @@ trap 'rm -rf "$tmp"' 0
 sed '1s/.*//' "$0" > "$tmp/main.c"
 
 "$compiler" \
-    -I"$cache" \
     -I"$(dirname "$0")" \
+    -I"$cache" \
     "$tmp/main.c" \
     -o "$output"
 
@@ -54,10 +54,10 @@ exit $?
 
 #define MKC_IMPLEMENTATION
 #include <mkc.h>
+#include <stdio.h>
 
 int main(int argc, char **argv)
 {
     mkc_init(argc, argv);
-
     return mkc_run();
 }
