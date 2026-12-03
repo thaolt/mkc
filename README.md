@@ -22,7 +22,6 @@ mkc keeps the familiar concepts of targets, dependencies and recipes, but replac
 - **Compiler-agnostic:** prefer TinyCC when available; fall back to the system C compiler. GCC and Clang can also be selected explicitly.
 - **Language-agnostic:** intended to build software in C, C++, Odin, V, Rust, Go or any other language with a command-line toolchain.
 - **Self-rebuilding:** changing `mk.c` triggers recompilation before the next build.
-- **No JIT requirement:** ordinary native executables avoid the executable-heap restrictions that can affect in-memory compilation.
 
 ## How it works
 
@@ -72,7 +71,7 @@ MKC_CC=clang ./mk.c
 MKC_CC=tcc ./mk.c
 ```
 
-The default bootstrap prefers the installed `tcc` executable, otherwise using `cc`. It relies on ahead-of-time compilation rather than `tcc -run`, and does not require changing the system's security policy.
+The default bootstrap prefers the installed `tcc` executable, otherwise using `cc`.
 
 The versioned-download bootstrap also supports cached-only operation:
 

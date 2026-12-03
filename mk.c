@@ -54,7 +54,6 @@ exit $?
 
 #define MKC_IMPLEMENTATION
 #include <mkc.h>
-#include <stdio.h>
 
 int main(int argc, char **argv)
 {
