@@ -1,42 +1,27 @@
 #if 0
 set -eu
-mkcVersion="master"
-cache="$HOME/.cache/mkc/$mkcVersion"
-url="https://raw.githubusercontent.com/thaolt/mkc/$mkcVersion/mkc.h"
+v=master
+cache="$HOME/.cache/mkc/$v"
+url="https://raw.githubusercontent.com/thaolt/mkc/$v/mkc.h"
 compiler="${CC:-}"
-if [ -z "$compiler" ]; then
-    for c in cc gcc clang tcc; do
-        if command -v "$c" >/dev/null 2>&1; then
-            compiler=$c
-            break
-        fi
-    done
-fi
-if [ -z "$compiler" ]; then
-    echo "mkc: no C compiler found (tried cc, gcc, clang, tcc)" >&2
-    exit 1
-fi
-if [ ! -f "./mkc.h" ] && [ ! -f "$cache/mkc.h" ]; then
-    if [ "${MKC_OFFLINE:-0}" = "1" ]; then
-        echo "mkc: required header is not found" >&2
-        exit 1
-    fi
-    echo "mkc: downloading version $mkcVersion..." >&2
+[ -n "$compiler" ] || for c in cc gcc clang tcc; do command -v "$c" >/dev/null && { compiler=$c; break; }; done
+[ -n "$compiler" ] || { echo "mkc: no C compiler found (tried cc, gcc, clang, tcc)" >&2; exit 1; }
+if [ ! -f ./mkc.h ] && [ ! -f "$cache/mkc.h" ]; then
+    [ "${MKC_OFFLINE:-0}" != 1 ] || { echo "mkc: required header is not found" >&2; exit 1; }
+    echo "mkc: downloading version $v..." >&2
     (
         umask 077
         mkdir -p "$cache"
         tmp=$(mktemp "$cache/mkc.h.XXXXXX")
         trap 'rm -f "$tmp"' 0
-        curl --proto '=https' --proto-redir '=https' \
-             -fsSL "$url" -o "$tmp"
+        curl --proto '=https' --proto-redir '=https' -fsSL "$url" -o "$tmp"
         mv "$tmp" "$cache/mkc.h"
     )
 fi
 name="${0##*/}"
 output="./${name%.*}${name##*.}"
-"$compiler" -I. -I"$(dirname "$0")" -I"$cache" "$0" -o "$output"
-"$output" "$@"
-exit $?
+"$compiler" -I. -I"$cache" "$0" -o "$output"
+exec "$output" "$@"
 #endif
 
 #define MKC_IMPLEMENTATION
