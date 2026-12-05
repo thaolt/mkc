@@ -1,1 +1,7 @@
-mkc
+/mkc
+/mkc.exe
+/mkc.h.tmp
+/.mkc/
+*.obj
+*.pdb
+

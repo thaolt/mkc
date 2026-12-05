@@ -4,84 +4,64 @@
 
 The simplicity of Make. The flexibility of C.
 
-mkc is a lightweight, general-purpose build system that uses C as its build language. Instead of learning another configuration language or installing a dedicated build tool, you write your build logic in an ordinary C source file called `mk.c`.
+mkc is a lightweight build system that uses C as its build language. Targets, prerequisites, recipes, and pattern rules follow GNU Make concepts, but the build description is an ordinary C program, `mkc.cmd`, that links against a single generated header, `mkc.h`.
 
-The goal is simple: **one script, one header, one command.**
+> **Project status:** the rewrite is in progress. The core engine (rules, pattern rules, automatic variables, dependency tracking, `-j` parallel jobs, dry run, always-make) is implemented on POSIX and Windows. See [Limitations](#limitations).
 
-> **Project status:** mkc is in early development. The bootstrap, minimal CLI and automatic self-rebuilding are implemented. The target-based build engine is still under development.
-
-## Why mkc?
-
-GNU Make is small, useful and remarkably flexible. However, complex build logic often requires learning a mixture of Makefile syntax, variable expansion, shell scripting and platform-specific conventions.
-
-mkc keeps the familiar concepts of targets, dependencies and recipes, but replaces the custom build language with C.
-
-- **Minimal dependencies:** a POSIX shell, a C compiler and standard Unix utilities.
-- **Single-header distribution:** the build engine lives in `mkc.h`.
-- **No dedicated installation:** each project bootstraps its own native `mkc` executable.
-- **Compiler-agnostic:** prefer TinyCC when available; fall back to the system C compiler. GCC and Clang can also be selected explicitly.
-- **Language-agnostic:** intended to build software in C, C++, Odin, V, Rust, Go or any other language with a command-line toolchain.
-- **Self-rebuilding:** changing `mk.c` triggers recompilation before the next build.
-
-## How it works
-
-A project contains a self-contained Shell/C hybrid script named `mk.c`. The shell section prepares dependencies and compiles the C section into a native executable named `mkc` in the current working directory.
+## Layout
 
 ```text
-mk.c
-  |
-  +-- Shell bootstrap: resolve mkc.h and select a host compiler
-  |
-  +-- C compiler: compile the build script
-  |
-  +-- mkc: native, self-rebuilding build executable
+mkc.cmd              Polyglot (POSIX sh, Windows batch, C): amalgamator at the root,
+                     build script in downstream projects
+mkc.h                Generated single-header library (committed)
+src/                 Library sources, split by responsibility
+  public.h           Public API (macros and prototypes)
+  internal.h         Private types and shared helpers
+  platform.h         OS interface (file info, spawn, wait, directories)
+  platform_posix.c   POSIX implementation (fork/exec, waitpid, stat)
+  platform_win32.c   Windows implementation (CreateProcess, GetFileAttributesEx)
+  util.c             Allocation, strings, lists, hashing
+  vars.c             NAME=value variables and $-expansion
+  rule.c             Rule, phony, pattern, and default registration
+  graph.c            Target resolution, pattern instantiation, cycle detection
+  build.c            Dirty checks and the parallel scheduler
+  state.c            .mkc/ fingerprints for file targets
+  self.c             Rebuilds mkc when mkc.cmd is newer (POSIX)
+  cli.c              mkc_init, mkc_run, command-line parsing
+tests/               Unit tests, integration project, and runners
+examples/hello/      Minimal example
 ```
-
-The shell bootstrap is enclosed in `#if 0` and `#endif`, so the C preprocessor ignores it. The shebang is removed before compilation. Once compiled, the build executable can run without invoking the bootstrap unless its source has changed.
-
-For distribution, the bootstrap can download a versioned `mkc.h` and cache it in:
-
-```text
-$HOME/.cache/mkc/<version>/mkc.h
-```
-
-Projects can share a cached version or select different versions independently. A cached header does not require another download for subsequent builds. The remote release URL must be configured before this mode can be used.
 
 ## Getting started
 
-With `mk.c` and `mkc.h` available (or a configured remote-header bootstrap), run the prototype from your project directory:
+Build the amalgamated header from the sources (run from the repository root):
 
 ```sh
-chmod +x mk.c
-./mk.c -h
+./mkc.cmd           # POSIX: writes mkc.h
+mkc.cmd             # Windows: writes mkc.h
 ```
 
-This creates and runs `./mkc`. After the first bootstrap, use:
+A downstream project keeps its build script in one `mkc.cmd` file (see `examples/hello/mkc.cmd`). The same file is valid POSIX sh, a Windows batch file, and C. The sh or batch part compiles the C part against `mkc.h` and runs it:
 
 ```sh
-./mkc -h
-./mkc --version
+cd examples/hello
+MKC_INCLUDE=../.. ./mkc.cmd      # first build: compiles ./mkc
+./mkc                            # builds the default target
+./mkc run
 ```
 
-To select the host compiler explicitly:
+On Windows, run the same file from `cmd` (the binary is `mkc.exe`):
 
-```sh
-MKC_CC=gcc ./mk.c
-MKC_CC=clang ./mk.c
-MKC_CC=tcc ./mk.c
+```bat
+set MKC_INCLUDE=..\..
+mkc.cmd run
 ```
 
-The default bootstrap prefers the installed `tcc` executable, otherwise using `cc`.
+On Windows the batch part compiles the C part with the first available compiler (`cl`, then `clang`, then `gcc`) and rebuilds only when `mkc.cmd` is newer than `mkc.exe`.
 
-The versioned-download bootstrap also supports cached-only operation:
+Because the file is also a shell script, it must be executable on POSIX (`chmod +x mkc.cmd`).
 
-```sh
-MKC_OFFLINE=1 ./mk.c
-```
-
-### Minimal C API (available today)
-
-The C portion of a build script currently looks like this:
+## Example build script
 
 ```c
 #define MKC_IMPLEMENTATION
@@ -90,40 +70,82 @@ The C portion of a build script currently looks like this:
 int main(int argc, char **argv)
 {
     mkc_init(argc, argv);
+
+    const char *cc = mkc_var("CC", "cc");
+
+    mkc_pattern("%.o", MKC_DEPS("%.c"), MKC_CMD(cc, "-c", "$<", "-o", "$@"));
+    mkc_rule("app", MKC_DEPS("src1.o", "src2.o"), MKC_CMD(cc, "$^", "-o", "$@"));
+    mkc_phony("all", MKC_DEPS("app"), MKC_NOP);
+    mkc_phony("run", MKC_DEPS("app"), MKC_CMD("./app"));
+    mkc_phony("clean", NULL, MKC_RM("app", "src1.o", "src2.o"));
+    mkc_default("all");
+
     return mkc_run();
 }
 ```
 
-The prototype has a private build context, `-h` / `--help`, and `-V` / `--version`. With no arguments, it currently returns successfully without executing build targets.
+## Make concepts in mkc
 
-### Automatic self-rebuilding
+| GNU Make                          | mkc                                             |
+|-----------------------------------|-------------------------------------------------|
+| `target: prereqs` + recipe        | `mkc_rule("target", MKC_DEPS("prereqs"), MKC_CMD(...))` |
+| `.PHONY` target                   | `mkc_phony(...)`                                |
+| Phony with no recipe (alias)      | `mkc_phony("all", MKC_DEPS(...), MKC_NOP)`      |
+| `%.o: %.c` pattern rule           | `mkc_pattern("%.o", MKC_DEPS("%.c"), ...)`      |
+| `$@ $< $^ $* $$`                  | same, expanded per argument                     |
+| `NAME ?= value`                   | `mkc_var("NAME", "value")`                      |
+| `.DEFAULT_GOAL`                   | `mkc_default("name")`                           |
+| `rm -f file` recipe               | `MKC_RM("file")`                                |
+| `$(SHELL) -c "..."`               | `MKC_SH("...")` (`/bin/sh -c` or `cmd /c`)      |
 
-Edit `mk.c`, then run `./mkc` again:
+Recipes are argument vectors, not shell strings. Use `MKC_SH` when you need shell syntax.
 
-```sh
-touch mk.c
-./mkc -h
-```
+`mkc_var` precedence: command-line `NAME=value`, then the environment, then the fallback.
+
+## Command line
 
 ```text
-mkc: mk.c changed; rebuilding...
-mkc 0.1.0 - Make with C.
+mkc [options] [target ...] [NAME=value ...]
+
+  -h, --help          Show help
+  -V, --version       Show version
+  -n, --dry-run       Print commands without executing them
+  -B, --always-make   Rebuild all targets
+  -C DIR              Change to DIR before doing anything
+  -j N, --jobs N      Run up to N recipes in parallel (1-64)
+  --list              List registered targets
 ```
 
-At initialization, mkc checks whether `mk.c` is newer than the generated executable. If it is, mkc hands control back to the shell bootstrap, which recompiles the script, atomically replaces the old executable and forwards the original command-line arguments.
+## Build behaviour
 
-A failed compilation leaves the previous executable intact and does not execute stale build logic. The initial implementation expects `./mk.c` and `./mkc` in the project root and tracks changes to `mk.c`; tracking build-script headers is planned.
+- A file target is rebuilt when it is missing, when a prerequisite is newer, when a prerequisite was rebuilt, or when its recipe changed since the last build (fingerprints live in `.mkc/`).
+- Phony targets with recipes always run. Phony targets without recipes change when any prerequisite changes.
+- Pattern rules are used when no explicit rule matches. A pattern applies only when all of its prerequisites can be found or built.
+- Within a single target, recipes run in order. Across targets, `-j` starts every ready target up to the job limit.
 
-## Requirements and portability
+## Platform support
 
-The initial implementation targets POSIX systems and has been tested with GCC on Linux. Compatibility with TinyCC, Clang, macOS and BSD is intended but still requires validation; native Windows support is a future goal.
+| Platform            | Status                                                             |
+|---------------------|--------------------------------------------------------------------|
+| Linux (gcc, tcc)    | Tested: unit tests and integration suite pass                      |
+| macOS / BSD (clang) | Written for POSIX; not yet tested                                  |
+| Windows (cl, clang, gcc via `mkc.cmd`) | Written; not yet tested on Windows                |
 
-The bootstrap needs `/bin/sh`, a compatible host C compiler and standard command-line utilities. `curl` is only needed when downloading an uncached header. The build engine should not require Make, CMake, Ninja, Python, Node.js or an external runtime.
+## Limitations
+
+- **Output with `-j`:** parallel jobs share stdout and stderr, so lines from different recipes can interleave.
+- **Windows process model:** recipes run through `CreateProcess` with inherited handles, and POSIX uses `fork`/`execvp`. No third-party runtime dependencies are used.
+- **Not implemented:** `-f FILE`, `$(shell)`, conditionals, `include`, header-dependency tracking, and Make's text parser. mkc does not read Makefiles.
+
+## Verification
+
+```sh
+./tests/run.sh   # POSIX: unit tests plus integration suite (uses $CC, default cc)
+tests\run.bat    # Windows: unit tests (requires cl)
+```
 
 ## Design boundaries
 
-mkc is not intended to be a package manager, compiler, toolchain manager, Makefile parser or large cross-platform project generator. It is a general-purpose build engine with a small C API.
-
-The aim is to keep ordinary builds simple and let C handle the complexity when a project genuinely needs it.
+mkc is not a package manager, compiler driver, or Makefile parser. It is a small build engine with a C API. Ordinary builds stay short, and C handles the rest when a project needs more than rules.
 
 **No DSL. No VM. Just C.**
